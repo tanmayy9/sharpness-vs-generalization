@@ -2,7 +2,7 @@
 
 An empirical study of whether the sharpness of a trained minimum (the top eigenvalue of the loss Hessian) predicts the generalization gap of small convolutional networks on CIFAR-10, across optimizers, batch sizes and learning rates.
 
-**Status: work in progress.** The sections below are marked as done or planned. Results will be added once the experiments finish.
+**Status: work in progress.** The sections below are marked as done or planned. The week-2 baseline is finished; sharpness results will be added once the experiments finish.
 
 ## Research question
 
@@ -37,8 +37,8 @@ Notes on the estimator:
 
 | Factor | Values |
 |---|---|
-| Model | Small CNN, no BatchNorm (a deliberate design choice, since BatchNorm complicates sharpness) |
-| Data | CIFAR-10, training subset with a held-out validation split; test set used only for final numbers |
+| Model | Small CNN, 4 conv layers, no BatchNorm (a deliberate design choice, since BatchNorm complicates sharpness) |
+| Data | CIFAR-10: 45k train / 5k validation (fixed split, seed 0) / official 10k test set. Validation is used to pick checkpoints and hyperparameters; test is used only for final numbers |
 | Optimizers | SGD, Adam (SAM is planned if time allows) |
 | Batch size | to be filled in |
 | Learning rate | to be filled in |
@@ -55,11 +55,14 @@ Analysis (planned):
 ## Repository structure
 
 ```
-hessian.py       # top-eigenvalue estimator (HVP + power iteration)        [done]
-toy_check.py     # verification against the exact Hessian                  [done]
-train.py         # CNN training and per-run logging                        [planned]
-analysis.py      # correlations and plots                                  [planned]
-results/         # CSV files with one row per run
+hessian.py          # top-eigenvalue estimator (HVP + power iteration)   [done]
+toy_check.py        # verification against the exact Hessian             [done]
+cnn.py              # data loading, CNN, training and evaluation         [done]
+train_baseline.py   # week-2 baseline run (SGD and Adam)                 [done]
+baseline_logs.json  # per-epoch train/val/test metrics of the baseline
+*.pt                # best-validation checkpoints of the baseline runs
+analysis.py         # correlations and plots                             [planned]
+results/            # CSV files with one row per run                     [planned]
 requirements.txt
 ```
 
@@ -83,20 +86,39 @@ This should print two numbers that agree to about three decimal places: the powe
 
 Heavy training runs are intended for a GPU (for example Google Colab).
 
+## Reproducing the week-2 baseline
+
+```bash
+python train_baseline.py 2    # quick 2-epoch test
+python train_baseline.py      # full 30-epoch run
+```
+
+This trains the CNN with SGD and Adam from the same data split and writes `baseline_logs.json` plus one best-validation checkpoint per optimizer (for example `sgd_lr0.01_bs128_s0.pt`). CIFAR-10 is downloaded to `data/` on the first run. On a CPU the full run takes hours; on a Colab T4 GPU it takes about 8 minutes.
+
 ## Results
 
-To be added.
+### Week 2: baseline CNN
 
-<!-- Fill in after the experiments:
-- The headline result in one sentence.
-- Main figure: sharpness vs. generalization gap, colored by optimizer.
-- Table of correlations (pooled and per optimizer).
--->
+Small CNN (4 conv layers, no BatchNorm), 30 epochs, batch size 128, seed 0, no augmentation, no weight decay. SGD uses lr 0.01 with momentum 0.9 and Adam uses lr 1e-3. The checkpoint is the epoch with the best validation accuracy. Train metrics are computed in eval mode.
+
+| Optimizer | Best epoch | Train acc | Val acc | Test acc | Train loss | Test loss | Loss gap (test - train) |
+|---|---|---|---|---|---|---|---|
+| SGD  | 8 | 0.923 | 0.770 | 0.764 | 0.230 | 0.809 | 0.579 |
+| Adam | 7 | 0.953 | 0.774 | 0.771 | 0.145 | 0.821 | 0.676 |
+
+Observations:
+
+- Both optimizers reach about 77% validation accuracy, above the ~75% target. Validation and test accuracy agree within 1 point, so the split is clean.
+- The 0.7-point test-accuracy difference between SGD and Adam is within noise (one seed, 5k validation and 10k test images), so no conclusion is drawn about which optimizer is better.
+- Both models overfit heavily with no regularization. By epoch 30, train accuracy is about 99% for both, while validation accuracy stays flat at about 76%. Validation loss reaches its minimum early (SGD 0.740 at epoch 7, Adam 0.691 at epoch 4) and then rises to about 1.83 at epoch 30. So the loss gap keeps growing after the checkpoint epoch, and it depends strongly on when training stops.
+- Because of that, the generalization gap and the sharpness analysis must be compared at a fixed epoch or at matched training loss, not at each run's own stopping point. This is why those comparisons are in the analysis plan.
+
+The headline sharpness-vs-generalization result will be added after the experiments in the grid are finished.
 
 ## Limitations
 
 - Small CNNs on CIFAR-10 only, so conclusions may not transfer to larger models or datasets.
-- A small number of seeds per setting.
+- A small number of seeds per setting (the week-2 baseline uses a single seed).
 - Raw (unnormalized) sharpness is scale-dependent, so results should be read with the weight-scale issue in mind.
 - Power iteration finds the largest-magnitude eigenvalue; it assumes a dominant, well-separated top eigenvalue for fast convergence.
 
