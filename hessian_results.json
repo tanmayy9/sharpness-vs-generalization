@@ -1,0 +1,12 @@
+{
+  "sgd_lr0.01_bs128_s0.pt": {
+    "lambda_max": 32.001808166503906,
+    "iters": 72,
+    "subset": 2000
+  },
+  "adam_lr0.001_bs128_s0.pt": {
+    "lambda_max": 24.44158363342285,
+    "iters": 29,
+    "subset": 2000
+  }
+}
