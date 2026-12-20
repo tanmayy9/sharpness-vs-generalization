@@ -1,0 +1,12 @@
+{
+  "epochs": 2,
+  "momentum": 0.9,
+  "rho": 0.05,
+  "batch_sizes": [512],
+  "seeds": [0],
+  "hessian_subset": 500,
+  "optimizers": {
+    "sgd": [0.02],
+    "sam": [0.02]
+  }
+}
