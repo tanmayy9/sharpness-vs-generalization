@@ -1,9 +1,11 @@
 {
-  "epochs": 30,
+  "max_epochs": 100,
+  "min_epochs": 10,
+  "train_loss_threshold": 0.02,
   "momentum": 0.9,
   "rho": 0.05,
   "batch_sizes": [128, 512],
-  "seeds": [0, 1],
+  "seeds": [0, 1, 2],
   "hessian_subset": 2000,
   "optimizers": {
     "sgd":  [0.005, 0.02],
