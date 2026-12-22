@@ -46,3 +46,14 @@ for ax, gap, label in zip(axes, ["gap_acc", "gap_loss"],
 axes[0].legend(fontsize=7)
 fig.tight_layout()
 fig.savefig("sharpness_vs_gap.png", dpi=200)
+
+g = df.groupby("cfg").agg(lam=("lambda_max", "mean"), lam_sd=("lambda_max", "std"),
+                          gap=("gap_acc", "mean"), gap_sd=("gap_acc", "std"),
+                          opt=("opt", "first"), bs=("bs", "first")).reset_index()
+fig, ax = plt.subplots(figsize=(5, 4))
+for _, r in g.iterrows():
+    ax.errorbar(r.lam, r.gap, xerr=r.lam_sd, yerr=r.gap_sd, c=colors[r.opt],
+                marker="o" if r.bs == 128 else "s", capsize=2)
+ax.set_xlabel("top Hessian eigenvalue (mean over 3 seeds)")
+ax.set_ylabel("train acc - test acc (mean)")
+fig.tight_layout(); fig.savefig("config_level.png", dpi=200)
