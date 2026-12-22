@@ -1,0 +1,564 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------
+% Packages
+% ---------------------------------------------------------------
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.4em}
+
+\newcommand{\lmax}{\lambda_{\max}}
+\newcommand{\gapacc}{\Delta_{\mathrm{acc}}}
+\newcommand{\gaploss}{\Delta_{\mathrm{loss}}}
+
+% ---------------------------------------------------------------
+\title{\textbf{Does Sharpness Predict Generalization in Small CNNs?}\\[0.3em]
+\large A controlled study across SGD, Adam and SAM on CIFAR-10}
+\author{Tanmay Dhule\\IIT Bombay}
+\date{December 2026}
+% ---------------------------------------------------------------
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+A long-standing idea in deep learning is that ``flat'' minima of the training
+loss generalize better than ``sharp'' ones. I test this idea in a controlled
+setting. I train 36 small convolutional networks on CIFAR-10 over a grid of
+3 optimizers (SGD, Adam, SAM), 2 learning rates, 2 batch sizes and 3 seeds.
+Every run is trained to the same training loss ($<0.02$), so that the runs are
+compared at matched fit. I measure sharpness as the top eigenvalue $\lmax$ of
+the training-loss Hessian, using Hessian-vector products and power iteration,
+and check the estimator against the exact Hessian on a small network. Across
+hyperparameter settings, sharpness tracks the accuracy gap closely: pooled
+Spearman $\rho = 0.78$ ($n=36$), $\rho = 0.82$--$0.94$ within each optimizer,
+and $\rho = 0.70$ after controlling for batch size, learning rate, weight norm
+and training length. Between seeds of the same setting, however, the
+correlation is weak and not significant ($\rho = 0.22$, $p = 0.19$). With the
+loss gap as the target, the sign of the relationship is not even consistent
+across optimizers. Sharpness therefore works well as a summary of what the
+training setup does, but this study gives no evidence that it explains
+run-to-run differences in generalization. This is a small-scale replication and
+extension of prior work, not a new discovery.
+\end{abstract}
+
+% ===============================================================
+\section{Question}
+% ===============================================================
+
+The central question of this project is:
+
+\begin{quote}
+\emph{Does the sharpness of a trained minimum, measured as the top eigenvalue
+of the training-loss Hessian, predict the generalization gap of small CNNs on
+CIFAR-10, across optimizers (SGD, Adam, SAM), batch sizes and learning rates?}
+\end{quote}
+
+\noindent I break this into three sub-questions:
+\begin{enumerate}
+  \item \textbf{Pooled:} across all runs, is higher $\lmax$ associated with a
+        larger generalization gap?
+  \item \textbf{Per optimizer and controlled:} does the association hold within
+        each optimizer, and does it survive after controlling for obvious
+        confounders (batch size, learning rate, weight norm, epochs trained)?
+  \item \textbf{Between settings vs.\ between seeds:} is the association driven
+        by differences between hyperparameter settings, or does sharpness also
+        explain the variation between random seeds of the \emph{same} setting?
+\end{enumerate}
+
+The third question matters most for interpretation. If sharpness only tracks
+the hyperparameters, it may simply be a side effect of the training setup. If
+it also explains seed-to-seed variation, that is stronger evidence that
+sharpness itself is linked to generalization.
+
+% ===============================================================
+\section{Background}
+% ===============================================================
+
+\paragraph{Flat minima.}
+The idea that flat minima generalize better goes back to Hochreiter and
+Schmidhuber~\cite{hochreiter1997flat}, who argued that a flat region of weight
+space can be described with fewer bits and so corresponds to a simpler model.
+
+\paragraph{Large batches and sharp minima.}
+Keskar et al.~\cite{keskar2017large} observed that large-batch SGD tends to
+converge to sharper minima and generalizes worse than small-batch SGD. They
+proposed sharpness as an explanation of this generalization gap. A larger
+ratio of learning rate to batch size means more gradient noise, which is
+thought to push the optimizer away from sharp regions.
+
+\paragraph{Sharpness is not invariant.}
+Dinh et al.~\cite{dinh2017sharp} showed that for ReLU networks one can rescale
+the weights of consecutive layers without changing the function, while making
+the Hessian arbitrarily sharp or flat. So raw sharpness measures such as $\lmax$
+cannot be a complete explanation of generalization: they depend on the
+parameterization, not just on the function. This motivates controlling for
+weight norm in the analysis below.
+
+\paragraph{Sharpness-Aware Minimization (SAM).}
+Foret et al.~\cite{foret2021sam} proposed SAM, which minimizes the worst-case
+loss in a small neighbourhood of the weights,
+\begin{equation}
+  \min_{w}\; \max_{\|\epsilon\|_2 \le \rho} L(w + \epsilon),
+\end{equation}
+using a first-order approximation of the inner maximization. SAM improves test
+accuracy on many benchmarks and is designed to find flatter minima.
+
+\paragraph{A modern re-examination.}
+Andriushchenko et al.~\cite{andriushchenko2023modern} studied many sharpness
+definitions across modern architectures and found that the correlation between
+sharpness and generalization is often weak, and can even be negative, once
+training settings are varied widely. Their conclusion is that the right notion
+of sharpness may depend on the data and the architecture.
+
+\paragraph{This project.}
+I do not propose a new measure or method. I run a small, careful study of one
+standard measure ($\lmax$) on one model family, with two design choices that
+are often missing in quick experiments: (i) runs are compared at matched
+training loss rather than at a fixed epoch count, and (ii) the correlation is
+split into a between-setting part and a within-setting (seed) part.
+
+% ===============================================================
+\section{Method}
+% ===============================================================
+
+\subsection{Model and data}
+
+The model is a small CNN with four $3\times 3$ convolutional layers
+(32, 64, 128, 128 channels, ReLU activations, $2\times2$ max-pooling after the
+last three) followed by two fully connected layers (2048$\to$256$\to$10), about
+$768$k parameters in total. There is \textbf{no} BatchNorm, dropout, data
+augmentation or weight decay. Leaving out BatchNorm is deliberate: BatchNorm
+makes the loss invariant to the scale of many weights, which complicates the
+interpretation of Hessian sharpness.
+
+CIFAR-10 is split into 45{,}000 training and 5{,}000 validation images, using
+a fixed split (seed 0) that is identical for every run, plus the official
+10{,}000-image test set. Inputs are normalized per channel using training-set
+statistics.
+
+\subsection{Training and stopping rule}
+
+A common pitfall is to compare runs after a fixed number of epochs. In that
+case some runs (typically large batch and small learning rate) are still
+under-trained, so their training loss is high and their loss gap is
+artificially small (Section~\ref{sec:pilot}). To avoid this, every run is
+trained until the training loss, measured on the full 45k training set in eval
+mode, falls below a threshold:
+\begin{equation}
+  L_{\text{train}}(w) < 0.02 .
+\end{equation}
+The check runs after every epoch from epoch 10 onward, with a cap of 100
+epochs. The final weights at that point are analysed; there is no
+best-validation checkpoint selection. In the final grid, runs stopped between
+epoch 15 and epoch 61, and all reached training accuracy of at least 99.4\%.
+
+\subsection{Generalization gap}
+
+I use two gap measures:
+\begin{align}
+  \gapacc &= \text{train accuracy} - \text{test accuracy}, \\
+  \gaploss &= \text{test loss} - \text{train loss}.
+\end{align}
+The accuracy gap $\gapacc$ is the main target. The loss gap is reported as a
+secondary target, but it is strongly affected by overconfident wrong
+predictions on test data, which inflate the cross-entropy without changing
+accuracy.
+
+\subsection{Sharpness estimator}
+
+Sharpness is the top eigenvalue $\lmax$ of the Hessian
+$H = \nabla^2_w L_S(w)$ of the mean cross-entropy loss over a fixed subset $S$
+of 2{,}000 training images (seed 123, the same subset for every run), with the
+model in eval mode. With $\sim$768k parameters the Hessian cannot be formed,
+so I use Hessian-vector products (HVPs) computed by double backpropagation:
+\begin{equation}
+  H v = \nabla_w \big( \nabla_w L_S(w)^\top v \big),
+\end{equation}
+which costs about two backward passes. Power iteration
+(Algorithm~\ref{alg:power}) then gives the eigenvalue of largest magnitude,
+estimated by the Rayleigh quotient.
+
+\begin{algorithm}[h]
+\caption{Power iteration for the top Hessian eigenvalue}
+\label{alg:power}
+\begin{algorithmic}[1]
+\State $v \gets$ random Gaussian vector (fixed seed), $v \gets v/\|v\|$
+\For{$i = 1, \dots, 500$}
+  \State $u \gets Hv$ \Comment{HVP, accumulated over the 2{,}000-image subset}
+  \State $\lambda_i \gets v^\top u$ \Comment{Rayleigh quotient}
+  \If{$i > 1$ \textbf{and} $|\lambda_i - \lambda_{i-1}| / |\lambda_{i-1}| < 10^{-5}$}
+     \State \Return $\lambda_i,\, i$
+  \EndIf
+  \State $v \gets u / \|u\|$
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+All 36 estimates converged (between 7 and 144 iterations) and all were
+positive (smallest $3.38$), so the eigenvalue of largest magnitude is indeed
+the top positive eigenvalue.
+
+\paragraph{Verification.}
+Before using the estimator on CNNs, I checked it against the exact Hessian. On
+a small MLP (5--8--3, 75 parameters) trained on 100 random points, I computed
+the full Hessian with \texttt{torch.autograd.functional.hessian} and its
+eigenvalues with a symmetric eigensolver. The power-iteration estimate was
+$1.284867$ versus the exact $1.284868$, a relative error of about $10^{-6}$,
+after 20 iterations.
+
+\subsection{Optimizers}
+
+\begin{itemize}
+  \item \textbf{SGD}: momentum 0.9.
+  \item \textbf{Adam}: default $\beta_1 = 0.9$, $\beta_2 = 0.999$.
+  \item \textbf{SAM}: SGD with momentum 0.9 as the base optimizer and
+        $\rho = 0.05$. Each step (i) computes the gradient $g$ at $w$,
+        (ii) moves to $w + \rho\, g/\|g\|$, (iii) computes the gradient there,
+        (iv) moves back to $w$, and (v) takes the base-optimizer step with the
+        second gradient. This costs two forward-backward passes per step.
+\end{itemize}
+
+\subsection{Statistical analysis}
+
+Because the relationship need not be linear, and $\lmax$ is heavily skewed, I
+use Spearman rank correlation throughout.
+\begin{itemize}
+  \item \textbf{Pooled and per-optimizer} correlations between $\lmax$ and each
+        gap.
+  \item \textbf{Partial Spearman correlation}: rank-transform all variables,
+        regress the ranks of $\lmax$ and of the gap on the ranks of the
+        controls (batch size, learning rate, weight norm $\|w\|_2$, epochs
+        used), and correlate the residuals. A second version replaces batch
+        size and learning rate by their ratio $\eta/B$.
+  \item \textbf{Between vs.\ within settings}: the \emph{configuration-level}
+        correlation uses the mean over seeds for each of the 12 settings; the
+        \emph{within-configuration} correlation subtracts the setting mean from
+        each run's $\lmax$ and gap and correlates the deviations across all 36
+        runs.
+\end{itemize}
+
+% ===============================================================
+\section{Experiments}
+% ===============================================================
+
+\subsection{Experimental grid}
+
+Table~\ref{tab:grid} lists the grid. The learning rates for Adam are lower than
+for SGD and SAM because Adam's effective step size is on a different scale.
+
+\begin{table}[h]
+\centering
+\caption{Experimental grid: $3 \times 2 \times 2 \times 3 = 36$ runs.}
+\label{tab:grid}
+\begin{tabular}{ll}
+\toprule
+Factor & Values \\
+\midrule
+Optimizers      & SGD (momentum 0.9), Adam, SAM (SGD base, $\rho = 0.05$) \\
+Learning rate   & SGD, SAM: $0.005,\ 0.02$; \quad Adam: $0.0003,\ 0.001$ \\
+Batch size      & $128,\ 512$ \\
+Seeds           & $0,\ 1,\ 2$ \\
+Stopping        & train loss $< 0.02$; min 10, max 100 epochs \\
+Hessian subset  & 2{,}000 fixed training images \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Pilot grid and why the stopping rule changed}
+\label{sec:pilot}
+
+An earlier pilot grid used 24 runs (2 seeds) trained for a \emph{fixed}
+30 epochs. Its pooled correlation between $\lmax$ and the loss gap was
+\emph{negative} ($\rho = -0.35$, $p = 0.09$). On inspection, six runs (all
+optimizers at batch size 512 with the lower learning rate) were still
+under-trained after 30 epochs, with training accuracy of only 0.80--0.90 and
+training loss of 0.3--0.6. These runs had very high $\lmax$ (about 50--250)
+but a \emph{small} loss gap simply because their training loss was still high
+(Figure~\ref{fig:pilot}). They drove the negative correlation, which is
+therefore an artefact of comparing runs at different stages of training, not
+evidence about sharpness. This led to three changes for the final grid: the
+training-loss stopping rule, $\gapacc$ as the main target, and 3 seeds per
+setting so that within-setting variation can be studied.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.6\linewidth]{sharpness_vs_gap_grid1.png}
+\caption{Pilot grid (fixed 30 epochs, 24 runs): $\lmax$ vs.\ loss gap. The
+cluster at the bottom right (and the two SAM points near $\lmax \approx 48$)
+are under-trained large-batch runs. Their small loss gap reflects high training
+loss, not good generalization, and creates a spurious negative correlation.}
+\label{fig:pilot}
+\end{figure}
+
+\subsection{Hardware and cost}
+
+All runs were performed on a single Google Colab T4 GPU. The full grid,
+including Hessian estimation, took 3.1 GPU-hours. GPU kernels are not fully
+deterministic, so exact numbers can differ slightly on other hardware even
+with the same seeds.
+
+% ===============================================================
+\section{Results}
+% ===============================================================
+
+All 36 runs reached the training-loss threshold and all 36 Hessian estimates
+converged, so no runs were excluded.
+
+\subsection{Per-setting summary}
+
+Table~\ref{tab:config} gives the mean over 3 seeds for each setting.
+
+\begin{table}[h]
+\centering
+\caption{Mean over 3 seeds for each of the 12 settings.}
+\label{tab:config}
+\begin{tabular}{llrrrr}
+\toprule
+Optimizer & $\eta$ & $B$ & $\lmax$ & $\gapacc$ & Test acc. \\
+\midrule
+\multirow{4}{*}{SGD}
+  & 0.005  & 128 & 33.9  & 0.241 & 0.755 \\
+  & 0.005  & 512 & 131.8 & 0.274 & 0.725 \\
+  & 0.02   & 128 & 13.3  & 0.220 & 0.775 \\
+  & 0.02   & 512 & 34.2  & 0.241 & 0.754 \\
+\midrule
+\multirow{4}{*}{Adam}
+  & 0.0003 & 128 & 33.9  & 0.238 & 0.758 \\
+  & 0.0003 & 512 & 151.8 & 0.260 & 0.739 \\
+  & 0.001  & 128 & 20.6  & 0.217 & 0.777 \\
+  & 0.001  & 512 & 28.4  & 0.229 & 0.767 \\
+\midrule
+\multirow{4}{*}{SAM}
+  & 0.005  & 128 & 9.7   & 0.222 & 0.777 \\
+  & 0.005  & 512 & 23.9  & 0.252 & 0.747 \\
+  & 0.02   & 128 & 4.0   & 0.206 & 0.792 \\
+  & 0.02   & 512 & 9.8   & 0.235 & 0.764 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three patterns stand out:
+\begin{itemize}
+  \item \textbf{Batch size and learning rate.} Within every optimizer and
+        learning rate, going from $B=128$ to $B=512$ increases both $\lmax$
+        and $\gapacc$. Within every optimizer and batch size, the larger
+        learning rate gives a flatter minimum and a smaller gap. This matches
+        Keskar et al.~\cite{keskar2017large}.
+  \item \textbf{SAM finds the flattest minima.} Mean $\lmax$ is 11.8 for SAM,
+        compared with 53.3 for SGD and 58.7 for Adam.
+  \item \textbf{SAM generalizes best.} SAM has higher test accuracy than SGD
+        at every matched learning rate and batch size (by 1.0--2.2 points), and
+        the best single setting overall ($\eta = 0.02$, $B = 128$: 79.2\%).
+\end{itemize}
+
+\subsection{Correlation between sharpness and the gap}
+
+Figure~\ref{fig:runs} plots all 36 runs and Table~\ref{tab:corr} gives the
+correlations.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{sharpness_vs_gap.png}
+\caption{Top Hessian eigenvalue vs.\ generalization gap for all 36 runs.
+Colour: optimizer; marker: batch size (circle $=128$, square $=512$).
+\textbf{Left:} accuracy gap. \textbf{Right:} loss gap. The accuracy gap rises
+with $\lmax$ for every optimizer; the loss gap is dominated by an offset
+between optimizers (SAM much lower) rather than by $\lmax$.}
+\label{fig:runs}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Spearman correlation between $\lmax$ and the generalization gap.
+Partial $\rho$ controls for batch size, learning rate, weight norm and
+epochs used. $p$-values in parentheses where they are not $<0.001$.}
+\label{tab:corr}
+\begin{tabular}{lccccc}
+\toprule
+Target & Pooled ($n{=}36$) & SGD ($n{=}12$) & Adam ($n{=}12$) & SAM ($n{=}12$) & Partial $\rho$ \\
+\midrule
+$\gapacc$  & \textbf{0.78}       & 0.85            & 0.94            & 0.82 (0.001)    & 0.70 \\
+$\gaploss$ & 0.38 (0.02)         & $-0.40$ (0.20)  & $-0.80$ (0.002) & 0.67 (0.02)     & 0.73 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Accuracy gap.}
+The pooled correlation is strong ($\rho = 0.78$, $p < 0.001$) and the
+relationship holds inside each optimizer ($\rho = 0.82$ to $0.94$). After
+controlling for batch size, learning rate, weight norm and epochs used, the
+partial correlation is still $0.70$; with $\eta/B$ in place of $\eta$ and $B$
+it is $0.67$. So the association is not simply explained by these
+confounders in this grid.
+
+\paragraph{Loss gap.}
+The picture is much less clean. The pooled correlation is moderate
+($\rho = 0.38$), and the sign flips between optimizers: negative for Adam
+($-0.80$) and SGD ($-0.40$, not significant), positive for SAM ($0.67$). The
+right panel of Figure~\ref{fig:runs} shows why: SAM runs have a much smaller
+loss gap ($\approx 0.9$--$1.2$) than SGD and Adam ($\approx 1.5$--$2.2$),
+because SGD and Adam produce much more overconfident wrong predictions on test
+data. This optimizer-level offset dominates the loss gap, and within SGD and
+Adam the flatter small-batch runs actually have the \emph{larger} loss gaps.
+The loss gap is therefore a poor target for this question.
+
+\subsection{Between settings vs.\ between seeds}
+
+\begin{table}[h]
+\centering
+\caption{Decomposition of the $\lmax$--$\gapacc$ correlation.}
+\label{tab:decomp}
+\begin{tabular}{lcc}
+\toprule
+Level & Spearman $\rho$ & $p$ \\
+\midrule
+Configuration means ($n = 12$)                        & 0.83 & $<0.001$ \\
+Within configuration, across seeds ($n = 36$)         & 0.22 & 0.19 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.62\linewidth]{config_level.png}
+\caption{Configuration-level view: mean $\lmax$ vs.\ mean accuracy gap for the
+12 settings, with error bars showing $\pm 1$ standard deviation over 3 seeds.
+Same colour and marker scheme as Figure~\ref{fig:runs}
+(blue = Adam, orange = SAM, green = SGD; circle $= B{=}128$,
+square $= B{=}512$). Note the large horizontal spread for the large-batch,
+low-learning-rate SGD and Adam settings.}
+\label{fig:config}
+\end{figure}
+
+Table~\ref{tab:decomp} and Figure~\ref{fig:config} show where the correlation
+comes from. Averaged over seeds, the 12 settings line up almost monotonically
+($\rho = 0.83$). But when the setting mean is subtracted, the remaining
+seed-to-seed variation in $\lmax$ explains very little of the seed-to-seed
+variation in the gap ($\rho = 0.22$, $p = 0.19$). The error bars in
+Figure~\ref{fig:config} make this visible: for SGD with $\eta = 0.005$,
+$B = 512$, $\lmax$ ranges over roughly $95$--$185$ across seeds while the
+accuracy gap barely moves.
+
+\subsection{Summary of findings}
+
+\begin{enumerate}
+  \item Across hyperparameter settings, sharper minima go with larger accuracy
+        gaps, within each optimizer and after controlling for simple
+        confounders.
+  \item Larger batches and smaller learning rates give sharper minima and
+        larger gaps. SAM gives the flattest minima and the best test accuracy.
+  \item The correlation is a \emph{between-setting} effect. Between seeds of the
+        same setting, $\lmax$ does not significantly predict the gap.
+  \item With the loss gap as the target, the relationship is inconsistent and
+        its sign depends on the optimizer.
+\end{enumerate}
+
+% ===============================================================
+\section{Limitations}
+% ===============================================================
+
+\begin{itemize}
+  \item \textbf{Scope.} One small CNN family on CIFAR-10, without BatchNorm,
+        augmentation or weight decay. The conclusions may not transfer to
+        larger models, normalized networks, or other datasets. In particular,
+        the absolute test accuracies ($\approx 72$--$79\%$) are well below
+        modern CIFAR-10 numbers.
+  \item \textbf{Sample size.} Only 12 settings and 3 seeds each. The
+        per-optimizer correlations rest on 12 points, and the
+        within-configuration test has limited power: a weak but real
+        seed-level effect could be missed.
+  \item \textbf{Reparameterization.} Raw $\lmax$ is not invariant to
+        function-preserving rescaling of ReLU layers~\cite{dinh2017sharp}.
+        Weight norm is included as a control, but no scale-invariant or
+        adaptive sharpness measure is used.
+  \item \textbf{Single measure, single subset.} Sharpness is measured only by
+        the top eigenvalue, on one fixed subset of 2{,}000 training images.
+        Other measures (trace of the Hessian, worst-case loss in a
+        $\rho$-ball, adaptive sharpness) might behave differently.
+  \item \textbf{Power iteration.} Power iteration assumes a well-separated
+        dominant eigenvalue. All estimates converged, but runs needing many
+        iterations (up to 144) may have nearly degenerate top eigenvalues.
+  \item \textbf{Correlation, not causation.} The results show that
+        hyperparameters move sharpness and the gap together. They do not show
+        that sharpness \emph{causes} better or worse generalization; both may
+        be consequences of the same training dynamics (e.g.\ gradient noise
+        scale).
+  \item \textbf{Hardware non-determinism.} Results were produced on a Colab
+        T4 GPU. Exact values (epochs used, $\lmax$, accuracies) can vary
+        slightly on other hardware even with fixed seeds.
+\end{itemize}
+
+% ===============================================================
+\section{Conclusion}
+% ===============================================================
+
+In a controlled grid of 36 small CNNs trained to matched training loss on
+CIFAR-10, the top Hessian eigenvalue is a good predictor of the accuracy gap
+\emph{across} training setups ($\rho = 0.78$ pooled, $0.83$ at the
+configuration level), consistent with Keskar et al.~\cite{keskar2017large} and
+with SAM's design goal~\cite{foret2021sam}. However, it explains little of the
+variation between seeds of the same setup, and its relationship with the loss
+gap is inconsistent across optimizers. In this study, sharpness is best seen as
+a useful summary of what the training setup does, rather than as a
+stand-alone explanation of generalization, in line with the cautions of Dinh
+et al.~\cite{dinh2017sharp} and Andriushchenko et
+al.~\cite{andriushchenko2023modern}. Natural next steps are scale-invariant
+sharpness measures, more seeds per setting to sharpen the within-setting test,
+and models with BatchNorm and data augmentation.
+
+\paragraph{Code and data.}
+All code, the per-run results (\texttt{results.csv}) and the analysis script
+that produces every number and figure in this report are in the project
+repository. The estimator check can be run in seconds on a CPU
+(\texttt{verify\_hvp.py}).
+
+% ===============================================================
+\begin{thebibliography}{9}
+
+\bibitem{hochreiter1997flat}
+S.~Hochreiter and J.~Schmidhuber.
+\newblock Flat minima.
+\newblock \emph{Neural Computation}, 9(1):1--42, 1997.
+
+\bibitem{keskar2017large}
+N.~S. Keskar, D.~Mudigere, J.~Nocedal, M.~Smelyanskiy, and P.~T.~P. Tang.
+\newblock On large-batch training for deep learning: Generalization gap and
+  sharp minima.
+\newblock In \emph{ICLR}, 2017. arXiv:1609.04836.
+
+\bibitem{dinh2017sharp}
+L.~Dinh, R.~Pascanu, S.~Bengio, and Y.~Bengio.
+\newblock Sharp minima can generalize for deep nets.
+\newblock In \emph{ICML}, 2017. arXiv:1703.04933.
+
+\bibitem{foret2021sam}
+P.~Foret, A.~Kleiner, H.~Mobahi, and B.~Neyshabur.
+\newblock Sharpness-aware minimization for efficiently improving
+  generalization.
+\newblock In \emph{ICLR}, 2021. arXiv:2010.01412.
+
+\bibitem{andriushchenko2023modern}
+M.~Andriushchenko, F.~Croce, M.~M{\"u}ller, M.~Hein, and N.~Flammarion.
+\newblock A modern look at the relationship between sharpness and
+  generalization.
+\newblock In \emph{ICML}, 2023. arXiv:2302.07011.
+
+\end{thebibliography}
+
+\end{document}
